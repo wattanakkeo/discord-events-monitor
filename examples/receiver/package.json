@@ -1,0 +1,18 @@
+{
+  "name": "discord-monitor-receiver",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Reference receiver + repost bot for discord-monitor. Receives the collector's forwarded messages over HTTP and reposts them to a destination channel via an official Discord bot. Zero ban risk.",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3"
+  }
+}
