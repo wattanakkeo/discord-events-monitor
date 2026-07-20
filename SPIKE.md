@@ -1,6 +1,6 @@
 # SPIKE — M0: gateway tap viability & frame decode
 
-Status: **T0.1 harness ready (awaiting one logged-in run) · T0.2 + T0.3 done (decoder built + self-test PASS)**
+Status: **DONE (2026-07-20 logged-in run) — tap-only viable & read-only confirmed; real `json`/`zlib-stream` frames decode.** T0.1 + T0.2 + T0.3 all validated against a live capture.
 Owner: 🔴 Fable (T0.1, ban-risk) · 🔵 Opus (T0.2/T0.3, decode)
 
 ## Purpose
@@ -50,18 +50,22 @@ Verifiable by reading `scripts/spike-gateway.ts` — the collector does **none**
 `framereceived` bytes may contain account metadata (READY lists guilds/user), so the
 fixture lives under `data/` (gitignored). Throwaway account only.
 
-## Results — fill after the run
+## Results (2026-07-20 logged-in run)
 
 | Field | Value |
 |---|---|
-| gateway URL | _TBD_ |
-| `v` | _TBD_ |
-| `encoding` | _TBD (json expected for the web client)_ |
-| `compress` | _TBD (zlib-stream or zstd-stream expected)_ |
-| frames received | _TBD_ |
-| frames sent (count only) | _TBD_ |
-| other (non-gateway) sockets | _TBD_ |
+| gateway URL | `wss://gateway.discord.gg/?encoding=json&v=9&compress=zlib-stream` |
+| `v` | `9` |
+| `encoding` | **json** (as expected for the web client) |
+| `compress` | **zlib-stream** (the transport `ZlibStreamDecoder` was built for) |
+| frames received | 10 — READY, READY_SUPPLEMENTAL, SESSIONS_REPLACE, **MESSAGE_CREATE**, MESSAGE_UPDATE, MESSAGE_REACTION_ADD, HELLO (op 10), 3× heartbeat-ACK (op 11) |
+| frames sent (count only) | 7 — payloads **never read** (IDENTIFY carries the token) |
+| other (non-gateway) sockets | 11 — local RPC (`ws://127.0.0.1:6463–6472`) + `remote-auth-gateway.discord.gg`, all ignored |
 | second connection opened by us | **none** (by construction) |
+
+`npm run spike:decode` decoded all 10 real frames to valid JSON and extracted the
+`MESSAGE_CREATE` (channel `1287945588851343380`) — the full zlib-stream → JSON →
+envelope path works on live bytes with no code changes.
 
 ## Decode decision (T0.3) — DECIDED
 
@@ -69,9 +73,10 @@ fixture lives under `data/` (gitignored). Throwaway account only.
 
 - **`compress=zlib-stream`** → `ZlibStreamDecoder` (`src/gateway/decode.ts`): one shared
   inflate context for the connection, accumulate frames until the `00 00 FF FF`
-  sync-flush marker, then inflate + `JSON.parse`. **Proven** — `npm run spike:decode`
-  round-trips synthetic Discord-format frames (HELLO / READY / MESSAGE_CREATE / heartbeat-ACK)
-  and extracts `channel_id`/`content`/`attachments`.
+  sync-flush marker, then inflate + `JSON.parse`. **Proven on REAL frames** — the
+  2026-07-20 capture negotiated exactly this transport, and `npm run spike:decode`
+  decoded all 10 live frames (incl. a real MESSAGE_CREATE); also round-trips synthetic
+  Discord-format frames. **This is the transport in use — no zstd/ETF path is needed.**
 - **`compress=zstd-stream`** → `ZstdStreamDecoder` on built-in Node zstd (≥ 22.15; this repo 22.20).
   **Implemented + unit-tested** (round-trips synthetic zstd-stream frames via `ZSTD_e_flush`, which
   probing confirmed = 1). zstd has no `00 00 FF FF` marker, so it flushes per frame; confirmation
@@ -81,5 +86,5 @@ fixture lives under `data/` (gitignored). Throwaway account only.
 
 ## Verdict
 
-- **Decoder for T2.1: `ZlibStreamDecoder` on built-in `node:zlib`** — validated by self-test; zstd fallback ready if negotiated. No dependency added.
-- **Tap-only viable & read-only:** design + code confirm it (passive observer, zero send/connect/REST). Final *runtime* confirmation is the one pending piece — the logged-in `npm run spike` run, which also fills the Results table above and lets `spike:decode` prove the real capture.
+- **Decoder for the collector: `ZlibStreamDecoder` on built-in `node:zlib`** — now validated against a real capture (json/zlib-stream); zstd fallback implemented but unexercised (not negotiated). No dependency added.
+- **Tap-only viable & read-only — CONFIRMED at runtime:** the 2026-07-20 logged-in run observed the client's `gateway.discord.gg` socket passively, opened no second connection, counted 7 sent frames without reading them, and ignored 11 unrelated sockets (local RPC + remote-auth). The last pending piece of M0 is now closed.

@@ -14,8 +14,11 @@ zlib-stream decode → event parse → channel/guild filter → snowflake dedup 
 to your server with retry + a durable outbox, plus graceful shutdown, structured
 logging with an audit trail, and a PAUSE/STOP kill-switch. 91 unit tests, typecheck +
 lint clean; a read-only guard test enforces the account-safety invariant on every run.
-**Two things remain, both human-gated:** the M0 logged-in capture run, and the live
-end-to-end run against a throwaway account + a real bot token (see below).
+**M0's logged-in capture run is done** (2026-07-20: the client negotiated `json` /
+`zlib-stream` and all 10 real frames decoded, including a live `MESSAGE_CREATE` — see
+`SPIKE.md`), confirming tap-only observation and decode on real data. **One human-gated
+item remains:** the live end-to-end run against a throwaway account + a real bot token
+(see below).
 
 ## How it works
 
