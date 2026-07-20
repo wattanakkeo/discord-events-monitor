@@ -23,7 +23,10 @@ import { dirname, resolve } from "node:path";
 import { launchSession } from "../src/browser/session";
 import { isGatewayUrl, parseGatewayParams } from "../src/gateway/tap";
 
-const PROFILE_DIR = process.env.DISCORD_MONITOR_PROFILE_DIR ?? resolve("data/profile");
+// Share one profile with the collector (`PROFILE_DIR`) so a login here persists for
+// `npm start`; keep the legacy var as a fallback.
+const PROFILE_DIR =
+  process.env.PROFILE_DIR ?? process.env.DISCORD_MONITOR_PROFILE_DIR ?? resolve("data/profile");
 const FIXTURE = resolve("data/spike/gateway-frames.json");
 const MAX_FRAMES = 30; // enough to include READY + heartbeats + a few live events
 const CAPTURE_MS = 90_000; // max capture window once the gateway is connected
