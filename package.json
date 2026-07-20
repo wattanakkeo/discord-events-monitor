@@ -8,8 +8,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "start": "tsx src/index.ts",
-    "spike": "tsx scripts/spike-gateway.ts",
+    "start": "tsx --env-file-if-exists=.env src/index.ts",
+    "spike": "tsx --env-file-if-exists=.env scripts/spike-gateway.ts",
     "spike:decode": "tsx scripts/spike-decode.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
