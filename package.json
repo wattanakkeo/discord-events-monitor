@@ -1,0 +1,29 @@
+{
+  "name": "discord-monitor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Passive multi-channel Discord gateway collector -> forwards new messages to your own server. Read-only; account-ban-safety > everything.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "spike": "tsx scripts/spike-gateway.ts",
+    "spike:decode": "tsx scripts/spike-decode.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "playwright": "^1.61.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.1.1",
+    "eslint": "^10.7.0",
+    "tsx": "^4.23.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.64.0",
+    "vitest": "^3.2.7"
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+# data/ holds the persistent Discord profile (your session) and spike fixtures
+# (which can contain account metadata) — never commit it.
+data/
+.env
+*.log
