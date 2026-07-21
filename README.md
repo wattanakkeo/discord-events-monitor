@@ -8,6 +8,9 @@ your own server (which reposts via an official Discord bot).
 never send anything to Discord. Use a throwaway account. See `SPIKE.md` for the
 account-safety properties.
 
+**New here?** See **[QUICKSTART.md](QUICKSTART.md)** for a zero-to-running walkthrough
+of both halves (collector + receiver/bot).
+
 Status: **M5 (hardening) built — milestones M0–M5 code-complete.** The full collector
 runs end to end in code: paced startup → persistent session → passive gateway tap →
 zlib-stream decode → event parse → channel/guild filter → snowflake dedup → forward
