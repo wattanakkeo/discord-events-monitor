@@ -24,13 +24,47 @@ function optional(env, name, fallback) {
   return value === undefined || value.trim() === "" ? fallback : value.trim();
 }
 
+/** A Discord snowflake: a non-empty run of digits. */
+const SNOWFLAKE = /^\d+$/;
+
+/**
+ * Parse the optional CHANNEL_ROUTES map (source channel id -> destination channel id).
+ * Blank/absent -> {}. Must be a JSON object whose keys and values are all snowflakes;
+ * anything else throws at startup so a typo never routes silently.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {Record<string, string>}
+ */
+function parseChannelRoutes(env) {
+  const raw = optional(env, "CHANNEL_ROUTES", "");
+  if (raw === "") return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Invalid CHANNEL_ROUTES: must be valid JSON mapping "sourceId":"destId"');
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Invalid CHANNEL_ROUTES: must be a JSON object mapping "sourceId":"destId"');
+  }
+  for (const [src, dest] of Object.entries(parsed)) {
+    if (!SNOWFLAKE.test(src) || typeof dest !== "string" || !SNOWFLAKE.test(dest)) {
+      throw new Error(
+        `Invalid CHANNEL_ROUTES entry ${JSON.stringify(src)}:${JSON.stringify(dest)} — keys and values must be snowflakes (digits only)`,
+      );
+    }
+  }
+  return parsed;
+}
+
 /**
  * Parse the environment into a typed config object. Defaults to `process.env`;
  * the seam lets tests pass a plain object.
  *
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {{ port: number, receiverPath: string, receiverToken: string,
- *            botToken: string, destChannelId: string }}
+ *            botToken: string, destChannelId: string,
+ *            channelRoutes: Record<string, string> }}
  */
 export function loadConfig(env = process.env) {
   const portRaw = optional(env, "PORT", "8787");
@@ -49,5 +83,6 @@ export function loadConfig(env = process.env) {
     receiverToken: required(env, "RECEIVER_TOKEN"),
     botToken: required(env, "BOT_TOKEN"),
     destChannelId: required(env, "DEST_CHANNEL_ID"),
+    channelRoutes: parseChannelRoutes(env),
   };
 }

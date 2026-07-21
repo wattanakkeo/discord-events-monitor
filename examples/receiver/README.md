@@ -51,13 +51,31 @@ Copy `.env.example` to `.env` (or export the vars) and fill in:
 | --- | --- | --- | --- |
 | `RECEIVER_TOKEN` | ✅ | — | Bearer token the collector must send. **Must equal the collector's `FORWARD_TOKEN`.** |
 | `BOT_TOKEN` | ✅ | — | Official bot token from the Developer Portal. |
-| `DEST_CHANNEL_ID` | ✅ | — | Channel ID the bot reposts into. |
+| `DEST_CHANNEL_ID` | ✅ | — | Channel the bot reposts into — and the **fallback** for any source channel not in `CHANNEL_ROUTES`. |
+| `CHANNEL_ROUTES` | | `{}` | Optional per-channel routing: JSON map `{"<sourceId>":"<destId>", …}` (see below). |
 | `PORT` | | `8787` | HTTP listen port. |
 | `RECEIVER_PATH` | | `/` | Path the receiver accepts POSTs on. |
 
 Point the collector's `FORWARD_URL` at this receiver, e.g.
 `http://your-server:8787/`, and set its `FORWARD_TOKEN` to the same value as
 `RECEIVER_TOKEN`.
+
+### Routing multiple channels to different destinations
+
+By default every message goes to `DEST_CHANNEL_ID`. To send different **source**
+channels to different **destination** channels, set `CHANNEL_ROUTES` to a JSON map of
+`sourceChannelId → destChannelId`. Any watched channel not in the map falls back to
+`DEST_CHANNEL_ID`; repeat a destination value for many-to-one.
+
+```bash
+# route ch1 → A, and ch2 & ch3 → B; everything else → DEST_CHANNEL_ID
+CHANNEL_ROUTES='{"111111111111111111":"444444444444444444","222222222222222222":"555555555555555555","333333333333333333":"555555555555555555"}'
+```
+
+Keys and values must be snowflakes (digits) — a malformed map fails loudly at startup.
+The bot must be a member of **every** destination's server with View Channel + Send
+Messages (+ Attach Files). Source channels here should also be in the collector's
+`WATCH_CHANNEL_IDS` (a route for an unwatched channel simply never fires).
 
 ## 3. Install & run
 

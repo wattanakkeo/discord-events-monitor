@@ -86,6 +86,18 @@ async function tryFetchAttachment(src, doFetch) {
 }
 
 /**
+ * Choose the destination channel for a payload: its source-channel route if one exists,
+ * else the fallback DEST_CHANNEL_ID. Pure — no I/O — so it's unit-testable on its own.
+ *
+ * @param {{ channelId: string }} payload
+ * @param {{ channelRoutes: Record<string, string>, destChannelId: string }} config
+ * @returns {string} the destination channel id
+ */
+export function destinationFor(payload, config) {
+  return config.channelRoutes[payload.channelId] ?? config.destChannelId;
+}
+
+/**
  * Create the repost bot. Nothing connects until `login()` is called.
  *
  * @param {{ botToken: string, destChannelId: string }} config
@@ -122,18 +134,18 @@ export function createBot(config, deps = {}) {
    * any failure (unresolvable channel, send error) after logging.
    */
   async function repost(payload) {
+    // Route by source channel, falling back to DEST_CHANNEL_ID when unmapped.
+    const destId = destinationFor(payload, config);
     let channel;
     try {
       // Prefer cache, fall back to a fetch (covers cold start / uncached channels).
-      channel =
-        client.channels.cache.get(config.destChannelId) ??
-        (await client.channels.fetch(config.destChannelId));
+      channel = client.channels.cache.get(destId) ?? (await client.channels.fetch(destId));
     } catch (err) {
-      log.error(`[bot] could not resolve dest channel ${config.destChannelId}:`, err);
+      log.error(`[bot] could not resolve dest channel ${destId}:`, err);
       return false;
     }
     if (!channel || typeof channel.send !== "function") {
-      log.error(`[bot] dest channel ${config.destChannelId} is not a sendable text channel`);
+      log.error(`[bot] dest channel ${destId} is not a sendable text channel`);
       return false;
     }
 
