@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
@@ -73,7 +73,7 @@ describe("Forwarder.forward", () => {
     const fetchMock = fetchSpy(ok);
     const fwd = new Forwarder(config(), { fetch: fetchMock, sleep: noSleep });
 
-    expect(await fwd.forward(msg())).toBe(true);
+    expect(await fwd.forward(msg())).toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     const [url, init] = fetchMock.mock.calls[0]!;
@@ -95,7 +95,7 @@ describe("Forwarder.forward", () => {
       .mockResolvedValueOnce(ok());
     const fwd = new Forwarder(config(), { fetch: fetchMock, sleep: noSleep, maxRetries: 5 });
 
-    expect(await fwd.forward(msg())).toBe(true);
+    expect(await fwd.forward(msg())).toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(existsSync(outboxPath())).toBe(false);
   });
@@ -104,12 +104,23 @@ describe("Forwarder.forward", () => {
     const fetchMock = fetchSpy(fail);
     const fwd = new Forwarder(config(), { fetch: fetchMock, sleep: noSleep, maxRetries: 2 });
 
-    expect(await fwd.forward(msg({ messageId: "buffered" }))).toBe(false);
+    expect(await fwd.forward(msg({ messageId: "buffered" }))).toEqual({ ok: false, reason: "HTTP 503" });
     expect(fetchMock).toHaveBeenCalledTimes(3); // 1 initial + 2 retries
 
     const lines = readFileSync(outboxPath(), "utf8").trim().split("\n");
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0]!)).toMatchObject({ messageId: "buffered" });
+  });
+
+  it("reports the transport error code (ECONNREFUSED) as the failure reason", async () => {
+    // Simulate the real symptom: undici wraps the useful bit in `cause.code`.
+    const connRefused = Object.assign(new TypeError("fetch failed"), {
+      cause: { code: "ECONNREFUSED", message: "connect ECONNREFUSED 127.0.0.1:8787" },
+    });
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValue(connRefused);
+    const fwd = new Forwarder(config(), { fetch: fetchMock, sleep: noSleep, maxRetries: 0 });
+
+    expect(await fwd.forward(msg())).toEqual({ ok: false, reason: "ECONNREFUSED" });
   });
 });
 
@@ -147,5 +158,51 @@ describe("Forwarder.drainOutbox", () => {
   it("returns 0 when there is no outbox file", async () => {
     const fwd = new Forwarder(config(), { fetch: fetchSpy(ok), sleep: noSleep });
     expect(await fwd.drainOutbox()).toBe(0);
+  });
+
+  // The entrypoint no longer awaits drainOutbox, so a drain overlaps live traffic:
+  // `forward()` appends to the very file the drain is about to rewrite.
+  it("preserves payloads a live forward appends mid-drain", async () => {
+    const failing = fetchSpy(fail);
+    const fwd = new Forwarder(config(), { fetch: failing, sleep: noSleep, maxRetries: 0 });
+    await fwd.forward(msg({ messageId: "a" }));
+    await fwd.forward(msg({ messageId: "b" }));
+
+    // Buffer a live message partway through the drain, exactly as forward() would.
+    let calls = 0;
+    const duringDrain = vi.fn<typeof fetch>(() => {
+      calls += 1;
+      if (calls === 1) {
+        appendFileSync(outboxPath(), `${JSON.stringify(buildPayload(msg({ messageId: "live" })))}\n`);
+      }
+      return Promise.resolve(ok());
+    });
+
+    const drainer = new Forwarder(config(), { fetch: duringDrain, sleep: noSleep });
+    expect(await drainer.drainOutbox()).toBe(2); // only the two it snapshotted
+
+    // "a"/"b" delivered and dropped; "live" must survive the rewrite, not be erased.
+    const lines = readFileSync(outboxPath(), "utf8").trim().split("\n").filter(Boolean);
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ messageId: "live" });
+  });
+
+  it("ignores a second drain while one is already in flight", async () => {
+    const failing = fetchSpy(fail);
+    const fwd = new Forwarder(config(), { fetch: failing, sleep: noSleep, maxRetries: 0 });
+    await fwd.forward(msg({ messageId: "a" }));
+
+    let reentrant: number | undefined;
+    const drainer: Forwarder = new Forwarder(config(), {
+      sleep: noSleep,
+      fetch: vi.fn<typeof fetch>(async () => {
+        // An overlapping drain must be a no-op rather than re-sending the payload.
+        reentrant ??= await drainer.drainOutbox();
+        return ok();
+      }),
+    });
+
+    expect(await drainer.drainOutbox()).toBe(1);
+    expect(reentrant).toBe(0);
   });
 });

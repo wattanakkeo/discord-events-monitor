@@ -42,7 +42,7 @@ function fakeSink(): MessageSink & { calls: ForwardMessage[] } {
     calls,
     forward(msg) {
       calls.push(msg);
-      return Promise.resolve(true);
+      return Promise.resolve({ ok: true });
     },
   };
 }

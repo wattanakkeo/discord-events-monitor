@@ -27,9 +27,9 @@ export interface Dedup {
   add(id: string): boolean;
 }
 
-/** Outbound delivery seam (satisfied by Forwarder). */
+/** Outbound delivery seam (satisfied by Forwarder). `reason` names the failure when `ok` is false. */
 export interface MessageSink {
-  forward(msg: ForwardMessage): Promise<boolean>;
+  forward(msg: ForwardMessage): Promise<{ ok: boolean; reason?: string }>;
 }
 
 /** Per-connection decoder seam (satisfied by ZlibStreamDecoder). */
@@ -125,11 +125,15 @@ async function processFrame(payload: Buffer, decoder: FrameDecoder, deps: Pipeli
   // Fire-and-forget: the sink retries and buffers to its outbox; don't block decoding.
   void deps.sink
     .forward(msg)
-    .then((ok) =>
-      deps.logger[ok ? "info" : "warn"](ok ? "forwarded" : "forward failed — buffered to outbox", {
-        channelId: msg.channelId,
-        messageId: msg.messageId,
-      }),
+    .then((result) =>
+      result.ok
+        ? deps.logger.info("forwarded", { channelId: msg.channelId, messageId: msg.messageId })
+        : deps.logger.warn("forward failed — buffered to outbox", {
+            channelId: msg.channelId,
+            messageId: msg.messageId,
+            // e.g. "ECONNREFUSED" (receiver down) or "HTTP 401" (token mismatch).
+            reason: result.reason,
+          }),
     )
     .catch((err: unknown) => deps.logger.error("forward threw", { error: String(err), messageId: msg.messageId }));
 }

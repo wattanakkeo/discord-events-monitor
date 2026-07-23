@@ -18,7 +18,7 @@
  * sentinel gates forwarding without disconnecting.
  */
 import { join } from "node:path";
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Page } from "playwright";
 import { launchSession } from "./browser/session";
 import { attachGatewayTap } from "./gateway/tap";
 import { createForwardingHandlers } from "./pipeline";
@@ -32,6 +32,10 @@ import { paceStartup, RestartPacer } from "./startup";
 /** The normal Discord web client. Loading this is the only thing we ask of Discord. */
 const DISCORD_APP_URL = "https://discord.com/channels/@me";
 const KILL_SWITCH_POLL_MS = 2_000;
+/** How long to let Discord's client-side bounce to /login happen before judging login state. */
+const LOGIN_REDIRECT_GRACE_MS = 5_000;
+/** Retry the outbox on this cadence so buffered messages recover WITHOUT a restart. */
+const OUTBOX_DRAIN_INTERVAL_MS = 60_000;
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
@@ -69,6 +73,19 @@ async function main(): Promise<void> {
   }, KILL_SWITCH_POLL_MS);
   killTimer.unref();
 
+  // Self-healing outbox: the startup drain only runs once, so a receiver that comes
+  // up mid-run would otherwise strand buffered messages until the next restart. The
+  // Forwarder ignores overlapping drains, so this can't race a still-running pass.
+  const drainTimer = setInterval(() => {
+    void forwarder
+      .drainOutbox()
+      .then((drained) => {
+        if (drained > 0) logger.info("drained buffered messages", { delivered: drained });
+      })
+      .catch((err) => logger.warn("outbox drain failed", { error: String(err) }));
+  }, OUTBOX_DRAIN_INTERVAL_MS);
+  drainTimer.unref();
+
   // Human settle pause before the very first navigation, so we don't connect the
   // instant the process launches.
   await paceStartup();
@@ -89,16 +106,33 @@ async function main(): Promise<void> {
     const tap = attachGatewayTap(page, handlers);
 
     try {
-      // Re-deliver anything buffered by a previous run before new traffic arrives.
-      const drained = await forwarder.drainOutbox();
-      if (drained > 0) logger.info("drained buffered messages from a previous run", { delivered: drained });
+      // Navigate FIRST. The tap is already listening, and nothing local may stand
+      // between launch and observing: draining here parked the client on about:blank
+      // for (retry ladder × outbox size) seconds whenever the receiver was down.
+      try {
+        await page.goto(DISCORD_APP_URL, { waitUntil: "domcontentloaded" });
+      } catch (err) {
+        // Surfaced, not swallowed — a failed navigation means we observe nothing.
+        logger.warn("navigation to the Discord web client failed", { error: String(err) });
+      }
 
-      await page.goto(DISCORD_APP_URL, { waitUntil: "domcontentloaded" }).catch(() => undefined);
-      if (page.url().includes("/login")) {
+      if (await isLoggedOut(page)) {
         logger.warn(
           "not logged in — log into your THROWAWAY account in the open window; observing begins once the client connects",
         );
       }
+
+      // Re-deliver anything buffered by a previous run. Deliberately NOT awaited: a
+      // down receiver must never delay observing the gateway. The trade-off is that
+      // buffered messages may now interleave with live ones rather than strictly
+      // preceding them — ordering is worth less than not missing traffic.
+      void forwarder
+        .drainOutbox()
+        .then((drained) => {
+          if (drained > 0)
+            logger.info("drained buffered messages from a previous run", { delivered: drained });
+        })
+        .catch((err) => logger.warn("outbox drain failed", { error: String(err) }));
 
       await runUntilClosed(context, () => shuttingDown);
     } catch (err) {
@@ -112,7 +146,27 @@ async function main(): Promise<void> {
   }
 
   clearInterval(killTimer);
+  clearInterval(drainTimer);
   logger.info("collector stopped", { seenTotal: seen.size });
+}
+
+/**
+ * Whether the client landed on the login screen.
+ *
+ * Discord's bounce to /login is CLIENT-SIDE and happens after `domcontentloaded`, so
+ * reading `page.url()` the instant navigation resolves reports a logged-out profile
+ * as logged in — and the operator never learns why nothing is being observed. Wait
+ * briefly for the redirect instead; no redirect within the grace period means we are
+ * logged in and the gateway should be connecting.
+ */
+async function isLoggedOut(page: Page): Promise<boolean> {
+  if (page.url().includes("/login")) return true;
+  try {
+    await page.waitForURL(/\/login/, { timeout: LOGIN_REDIRECT_GRACE_MS });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

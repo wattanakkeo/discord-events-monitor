@@ -53,6 +53,31 @@ export function buildPayload(msg: ForwardMessage): ForwardPayload {
 const INITIAL_RETRY_MS = 500;
 const MAX_RETRY_MS = 15_000;
 
+/**
+ * Outcome of one delivery. `reason` (present when `ok` is false) names the LAST
+ * failure seen — "HTTP 503", "ECONNREFUSED" — so the operator log can say WHY a
+ * message was buffered instead of a bare boolean that hides a dead receiver.
+ */
+export interface ForwardResult {
+  ok: boolean;
+  reason?: string;
+}
+
+/**
+ * A human-useful one-liner for a failed fetch. Undici wraps the interesting part
+ * ("connect ECONNREFUSED …") in `cause` under a generic "fetch failed" TypeError,
+ * so prefer the cause's code, then its message, then the error itself.
+ */
+function describeTransportError(err: unknown): string {
+  if (err instanceof Error) {
+    const cause = err.cause as { code?: unknown; message?: unknown } | undefined;
+    if (typeof cause?.code === "string") return cause.code;
+    if (typeof cause?.message === "string") return cause.message;
+    return err.message;
+  }
+  return String(err);
+}
+
 /** Seams the forwarder depends on, defaulted for production and overridable in tests. */
 export interface ForwarderDeps {
   /** HTTP transport. Defaults to the global `fetch`. */
@@ -65,6 +90,15 @@ export interface ForwarderDeps {
 
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Parse outbox file contents (one JSON payload per line) into payloads. */
+function parseOutbox(raw: string): ForwardPayload[] {
+  return raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as ForwardPayload);
+}
+
 /**
  * Forwards messages to the user's server with retry + a durable outbox fallback.
  * Construct once and reuse; it holds no per-message state beyond the config/deps.
@@ -74,6 +108,8 @@ export class Forwarder {
   private readonly doFetch: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly maxRetries: number;
+  /** Guards against two overlapping drains racing on the outbox rewrite. */
+  private draining = false;
 
   constructor(
     private readonly cfg: Config,
@@ -90,14 +126,14 @@ export class Forwarder {
 
   /**
    * Forward one message. Retries with exponential backoff; on total failure buffers
-   * the payload to the outbox and returns false (never throws). Returns true once
-   * the server accepts it (2xx).
+   * the payload to the outbox and resolves `{ ok: false, reason }` (never throws).
+   * Resolves `{ ok: true }` once the server accepts it (2xx).
    */
-  async forward(msg: ForwardMessage): Promise<boolean> {
+  async forward(msg: ForwardMessage): Promise<ForwardResult> {
     const payload = buildPayload(msg);
-    const ok = await this.postWithRetry(payload);
-    if (!ok) this.appendOutbox(payload);
-    return ok;
+    const result = await this.postWithRetry(payload);
+    if (!result.ok) this.appendOutbox(payload);
+    return result;
   }
 
   /**
@@ -105,38 +141,58 @@ export class Forwarder {
    * that still fail are kept for the next drain. Returns how many were delivered.
    */
   async drainOutbox(): Promise<number> {
+    // A drain can now overlap live forwarding (the entrypoint no longer awaits it),
+    // so a second concurrent pass would re-send the same payloads and clobber the
+    // first one's rewrite. One at a time.
+    if (this.draining) return 0;
     if (!existsSync(this.outboxFile)) return 0;
-    const payloads = this.readOutbox();
-    if (payloads.length === 0) return 0;
 
-    const stillFailed: ForwardPayload[] = [];
-    let delivered = 0;
-    for (const payload of payloads) {
-      // Deliver in order; parallelism could reorder or overload the server.
-      const ok = await this.postWithRetry(payload);
-      if (ok) delivered += 1;
-      else stillFailed.push(payload);
+    this.draining = true;
+    try {
+      // Snapshot the file: we own exactly these bytes. A drain takes as long as the
+      // retry ladder allows, and `forward()` appends to this same file throughout —
+      // those appends must survive the rewrite below, so remember where ours ended.
+      const snapshot = readFileSync(this.outboxFile, "utf8");
+      const payloads = parseOutbox(snapshot);
+      if (payloads.length === 0) return 0;
+
+      const stillFailed: ForwardPayload[] = [];
+      let delivered = 0;
+      for (const payload of payloads) {
+        // Deliver in order; parallelism could reorder or overload the server.
+        const { ok } = await this.postWithRetry(payload);
+        if (ok) delivered += 1;
+        else stillFailed.push(payload);
+      }
+
+      // Everything past our snapshot was appended mid-drain — carry it through
+      // verbatim rather than overwriting it with a stale view of the file.
+      const appended = readFileSync(this.outboxFile, "utf8").slice(snapshot.length);
+      this.rewriteOutbox(stillFailed, appended);
+      return delivered;
+    } finally {
+      this.draining = false;
     }
-    this.rewriteOutbox(stillFailed);
-    return delivered;
   }
 
   /** POST once, retrying with exponential backoff up to `maxRetries` times. */
-  private async postWithRetry(payload: ForwardPayload): Promise<boolean> {
+  private async postWithRetry(payload: ForwardPayload): Promise<ForwardResult> {
     let retryMs = INITIAL_RETRY_MS;
+    let last: ForwardResult = { ok: false, reason: "not attempted" };
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       // Retries are inherently sequential — attempt, then back off before the next.
-      if (await this.postOnce(payload)) return true;
+      last = await this.postOnce(payload);
+      if (last.ok) return last;
       if (attempt < this.maxRetries) {
         await this.sleep(retryMs);
         retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
       }
     }
-    return false;
+    return last;
   }
 
   /** A single POST attempt. Any non-2xx or thrown transport error counts as failure. */
-  private async postOnce(payload: ForwardPayload): Promise<boolean> {
+  private async postOnce(payload: ForwardPayload): Promise<ForwardResult> {
     try {
       const res = await this.doFetch(this.cfg.forwardUrl, {
         method: "POST",
@@ -146,9 +202,9 @@ export class Forwarder {
         },
         body: JSON.stringify(payload),
       });
-      return res.ok;
-    } catch {
-      return false;
+      return res.ok ? { ok: true } : { ok: false, reason: `HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, reason: describeTransportError(err) };
     }
   }
 
@@ -156,16 +212,9 @@ export class Forwarder {
     appendFileSync(this.outboxFile, `${JSON.stringify(payload)}\n`);
   }
 
-  private readOutbox(): ForwardPayload[] {
-    return readFileSync(this.outboxFile, "utf8")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as ForwardPayload);
-  }
-
-  private rewriteOutbox(payloads: ForwardPayload[]): void {
+  /** Rewrite with the undelivered payloads, preserving any raw lines appended mid-drain. */
+  private rewriteOutbox(payloads: ForwardPayload[], appended = ""): void {
     const body = payloads.map((p) => JSON.stringify(p)).join("\n");
-    writeFileSync(this.outboxFile, body.length ? `${body}\n` : "");
+    writeFileSync(this.outboxFile, (body.length ? `${body}\n` : "") + appended);
   }
 }
