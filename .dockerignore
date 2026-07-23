@@ -1,0 +1,23 @@
+# Keep the build context small and never bake host state or secrets into the image.
+node_modules
+data
+.git
+.gitignore
+.env
+*.env
+.env.*
+.DS_Store
+**/.DS_Store
+
+# Not needed to run the collector.
+tests
+scripts
+examples
+docs
+.lavish
+.claude
+*.md
+eslint.config.js
+vitest.config.ts
+Dockerfile
+.dockerignore
